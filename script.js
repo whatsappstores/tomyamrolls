@@ -11,7 +11,12 @@ const CONFIG = {
   restaurantName: "TomYam Rolls",
   currency: "сом",
   freeDeliveryFrom: 1500,
-  freeDeliveryRadiusKm: 3
+  freeDeliveryRadiusKm: 3,
+
+  // Меню берётся из Google Таблицы (должна быть открыта "всем, у кого есть ссылка — просмотр").
+  // Если таблица недоступна или пуста — показывается резервное меню, записанное ниже в этом файле.
+  sheetId: "1Y1r7kpHUxJvgKPjywRd2ulZYKN3GdleEk8A_M2QnPE0",
+  sheetName: "Меню"
 };
 
 /* ==========================================================
@@ -20,7 +25,7 @@ const CONFIG = {
    он подставится в карточку автоматически. Пока файла нет,
    вместо фото показывается аккуратная заглушка.
    ========================================================== */
-const MENU = [
+let MENU = [
   {
     cat: "starters", catLabel: "Закуски", glyph: "🍤",
     items: [
@@ -145,7 +150,7 @@ const MENU = [
    вкладках меню), так как часто уже входят в состав роллов и
    сетов — здесь их можно заказать дополнительно при желании.
    ========================================================== */
-const EXTRAS = {
+let EXTRAS = {
   cat: "extras", catLabel: "Дополнительно", glyph: "🧂",
   items: [
     { id: "sc1", name: "Соевый соус п/ф", desc: "", weight: "30 г", price: 40, compact: true },
@@ -160,7 +165,7 @@ const EXTRAS = {
    АКЦИЯ — выгодное комбо, показывается на видном месте
    отдельным блоком сразу под главным экраном.
    ========================================================== */
-const PROMO = {
+let PROMO = {
   cat: "promo", catLabel: "Акция", glyph: "🔥",
   items: [
     { id: "cb1", name: "Выгодное комбо", desc: "Суп «Том Ям» с курицей + Хот-дог с лососем + Coca-Cola", weight: "655 г + 270 г", price: 995, promo: true },
@@ -169,6 +174,8 @@ const PROMO = {
     { id: "pr3", name: "Фо бо", desc: "Скидка 20%! Традиционный вьетнамский суп на насыщенном говяжьем бульоне с ароматными пряностями, нежной говядиной и рисовой лапшой. Подаётся со свежей зеленью, мятой, лаймом и перцем чили.", weight: "800 г", price: 550, oldPrice: 690, promo: true, photoId: "sp4" }
   ]
 };
+
+const BUILTIN_DATA = { MENU, EXTRAS, PROMO }; // резервное меню
 
 /* ==========================================================
    Состояние корзины (сохраняется в localStorage)
@@ -622,11 +629,210 @@ navToggle.addEventListener("click", () => mainNav.classList.toggle("open"));
 mainNav.querySelectorAll("a").forEach(a => a.addEventListener("click", () => mainNav.classList.remove("open")));
 
 /* ==========================================================
+   Меню из Google Таблицы
+   ========================================================== */
+const SHEET_CACHE_KEY = "tomyam-sheet-csv-v1";
+const SHEET_URL = `https://docs.google.com/spreadsheets/d/${CONFIG.sheetId}/gviz/tq?tqx=out:csv&headers=1&sheet=${encodeURIComponent(CONFIG.sheetName)}`;
+
+function parseCSV(text) {
+  const rows = [];
+  let row = [], cur = "", inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { cur += '"'; i++; }
+        else inQuotes = false;
+      } else cur += ch;
+    } else if (ch === '"') inQuotes = true;
+    else if (ch === ",") { row.push(cur); cur = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cur); cur = "";
+      rows.push(row); row = [];
+    } else cur += ch;
+  }
+  if (cur !== "" || row.length) { row.push(cur); rows.push(row); }
+  return rows;
+}
+
+function normHeader(h) {
+  return String(h || "").toLowerCase().replace(/[^a-zа-яё0-9]/g, "");
+}
+
+const SHEET_COLUMNS = {
+  visible:  ["показывать", "видимость", "показ", "виден"],
+  section:  ["раздел", "секция"],
+  category: ["категория"],
+  icon:     ["иконка", "значок", "эмодзи"],
+  id:       ["id", "идентификатор", "код"],
+  name:     ["название", "наименование", "имя"],
+  desc:     ["описание", "состав"],
+  weight:   ["выход", "вес", "граммовка"],
+  price:    ["цена", "стоимость"],
+  oldPrice: ["стараяцена", "ценадоскидки"],
+  badge:    ["стикер", "бейдж", "метка"],
+  photoId:  ["фотокаку", "фото", "idфото"]
+};
+
+function parsePrice(v) {
+  let t = String(v == null ? "" : v).replace(/[\s ]/g, "").replace(/[^\d.,-]/g, "");
+  if (!t) return NaN;
+  if (t.includes(",") && t.includes(".")) t = t.replace(/,/g, "");
+  else if (t.includes(",")) t = t.replace(",", ".");
+  return parseFloat(t);
+}
+
+function quickHash(str) {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+// Превращает CSV таблицы в { MENU, EXTRAS, PROMO }. null — если в таблице нет ни одной позиции.
+function sheetToData(csvText) {
+  const rows = parseCSV(csvText);
+  if (rows.length < 2) return null;
+
+  const header = rows[0].map(normHeader);
+  const col = {};
+  for (const [key, aliases] of Object.entries(SHEET_COLUMNS)) {
+    col[key] = header.findIndex(h => aliases.includes(h));
+  }
+  if (col.name < 0 || col.price < 0) return null;
+
+  const get = (r, key) => (col[key] >= 0 && r[col[key]] != null ? String(r[col[key]]).trim() : "");
+
+  const menuGroups = new Map();
+  const extras = { cat: "extras", catLabel: "Дополнительно", glyph: "", items: [] };
+  const promo = { cat: "promo", catLabel: "Акция", glyph: "", items: [] };
+  const usedIds = new Set();
+  let dataRows = 0;
+
+  rows.slice(1).forEach(r => {
+    const name = get(r, "name");
+    if (!name) return;
+    dataRows++;
+
+    const visible = get(r, "visible").toLowerCase();
+    if (["нет", "no", "false", "0", "скрыть", "-"].includes(visible)) return;
+
+    const price = parsePrice(get(r, "price"));
+    if (isNaN(price)) return;
+
+    let id = get(r, "id") || ("x" + quickHash(name));
+    while (usedIds.has(id)) id += "-2";
+    usedIds.add(id);
+
+    const section = get(r, "section").toLowerCase();
+    const item = { id, name, desc: get(r, "desc"), weight: get(r, "weight"), price };
+
+    const oldPrice = parsePrice(get(r, "oldPrice"));
+    if (!isNaN(oldPrice) && oldPrice > 0) item.oldPrice = oldPrice;
+    const badge = get(r, "badge");
+    if (badge) { item.badge = badge; item.promo = true; }
+    const photoId = get(r, "photoId");
+    if (photoId) item.photoId = photoId;
+
+    const icon = get(r, "icon");
+    if (section.startsWith("доп")) {
+      item.compact = true;
+      if (icon && !extras.glyph) extras.glyph = icon;
+      extras.items.push(item);
+    } else if (section.startsWith("акц")) {
+      item.promo = true;
+      if (icon && !promo.glyph) promo.glyph = icon;
+      promo.items.push(item);
+    } else {
+      const catLabel = get(r, "category") || "Меню";
+      if (!menuGroups.has(catLabel)) {
+        menuGroups.set(catLabel, { cat: "c" + menuGroups.size, catLabel, glyph: "", items: [] });
+      }
+      const group = menuGroups.get(catLabel);
+      if (icon && !group.glyph) group.glyph = icon;
+      group.items.push(item);
+    }
+  });
+
+  if (dataRows === 0) return null;
+  menuGroups.forEach(g => { if (!g.glyph) g.glyph = "🍽️"; });
+  extras.glyph = extras.glyph || "🧂";
+  promo.glyph = promo.glyph || "🔥";
+  return { MENU: [...menuGroups.values()], EXTRAS: extras, PROMO: promo };
+}
+
+function applyMenuData(data) {
+  MENU = data.MENU;
+  EXTRAS = data.EXTRAS;
+  PROMO = data.PROMO;
+
+  // убираем из корзины позиции, которых больше нет на сайте
+  let changed = false;
+  Object.keys(cart).forEach(id => { if (!findItem(id)) { delete cart[id]; changed = true; } });
+  if (changed) saveCart();
+
+  if (activeCat !== "all" && !MENU.some(g => g.cat === activeCat)) activeCat = "all";
+
+  const promoSection = document.getElementById("promo");
+  const extrasSection = document.getElementById("extras");
+  if (promoSection) promoSection.style.display = PROMO.items.length ? "" : "none";
+  if (extrasSection) extrasSection.style.display = EXTRAS.items.length ? "" : "none";
+  document.querySelectorAll('a[href="#extras"]').forEach(a => {
+    const li = a.closest("li");
+    (li || a).style.display = EXTRAS.items.length ? "" : "none";
+  });
+
+  buildTabs();
+  buildGrid();
+  buildExtrasGrid();
+  buildPromoGrid();
+  buildCart();
+  loadPhotoSlots(document);
+}
+
+function applyCsvText(csv) {
+  const data = sheetToData(csv);
+  if (data) { applyMenuData(data); return true; }
+  return false;
+}
+
+async function loadMenuFromSheet() {
+  let cached = null;
+  try { cached = localStorage.getItem(SHEET_CACHE_KEY); } catch (e) {}
+
+  let applied = cached ? applyCsvText(cached) : false;
+
+  if (!applied) {
+    // первое посещение: прячем пустые секции и показываем «загрузка», чтобы не мелькало резервное меню
+    ["promo", "extras"].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = "none"; });
+    menuGridEl.innerHTML = '<p class="menu-loading">Загружаем меню…</p>';
+  }
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    const res = await fetch(SHEET_URL, { cache: "no-store", signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const csv = await res.text();
+    if (csv.trim().startsWith("<")) throw new Error("таблица закрыта для просмотра");
+
+    if (csv !== cached) {
+      if (applyCsvText(csv)) {
+        applied = true;
+        try { localStorage.setItem(SHEET_CACHE_KEY, csv); } catch (e) {}
+      }
+    }
+  } catch (err) {
+    console.warn("Не удалось загрузить меню из Google Таблицы:", err);
+  }
+
+  if (!applied) applyMenuData(BUILTIN_DATA); // таблица пуста или недоступна — резервное меню
+}
+
+/* ==========================================================
    Init
    ========================================================== */
-buildTabs();
 setStaticWhatsappLinks();
-buildExtrasGrid();
-buildPromoGrid();
-renderAll();
-loadPhotoSlots(document);
+buildCart();
+loadMenuFromSheet();
