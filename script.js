@@ -13,6 +13,9 @@ const CONFIG = {
   freeDeliveryFrom: 1500,
   freeDeliveryRadiusKm: 3,
 
+  // Сколько акционных позиций (сверху вниз из раздела «Акция») показывать слайдами после главного
+  heroPromoSlides: 2,
+
   // Меню берётся из Google Таблицы (должна быть открыта "всем, у кого есть ссылка — просмотр").
   // Если таблица недоступна или пуста — показывается резервное меню, записанное ниже в этом файле.
   sheetId: "1Y1r7kpHUxJvgKPjywRd2ulZYKN3GdleEk8A_M2QnPE0",
@@ -395,6 +398,7 @@ function updateMenuQuantities() {
     });
   });
   if (currentModalId) updateDishModalQty();
+  updateHeroButtons();
 }
 
 function updateCartUI() {
@@ -421,6 +425,9 @@ function tryLoadPhoto(base, onFound, extIndex) {
 
 function loadPhotoSlots(scope) {
   scope.querySelectorAll(".photo-slot:not(.photo-checked)").forEach(el => {
+    // фото только для нужного размера экрана (например, отдельная картинка для телефона)
+    const mq = el.dataset.photoMq;
+    if (mq && window.matchMedia && !window.matchMedia(mq).matches) return;
     el.classList.add("photo-checked");
     const base = el.dataset.photoBase;
     if (!base) return;
@@ -430,6 +437,12 @@ function loadPhotoSlots(scope) {
     });
   });
 }
+
+let photoResizeTimer = null;
+window.addEventListener("resize", () => {
+  clearTimeout(photoResizeTimer);
+  photoResizeTimer = setTimeout(() => loadPhotoSlots(document), 250);
+});
 
 /* ==========================================================
    Рендер корзины
@@ -629,6 +642,122 @@ navToggle.addEventListener("click", () => mainNav.classList.toggle("open"));
 mainNav.querySelectorAll("a").forEach(a => a.addEventListener("click", () => mainNav.classList.remove("open")));
 
 /* ==========================================================
+   Слайдер на главном экране: слайд 1 — главный, дальше — акции
+   ========================================================== */
+const hsTrack = document.getElementById("hsTrack");
+const hsDots = document.getElementById("hsDots");
+const hsSection = document.getElementById("hero");
+let hsTimer = null;
+
+function escHtml(t) {
+  return String(t == null ? "" : t).replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+}
+
+function promoSlideHTML(item) {
+  const photoId = item.photoId || item.id;
+  let badge = item.badge || "";
+  if (!badge && item.oldPrice && item.oldPrice > item.price) {
+    badge = "−" + Math.round((1 - item.price / item.oldPrice) * 100) + "%";
+  }
+  const desc = String(item.desc || "").replace(/^Скидка[^!]*!\s*/i, "");
+  return `
+    <article class="hs-slide hs-slide--promo" data-id="${escHtml(item.id)}">
+      <div class="hs-copy">
+        <p class="hs-eyebrow"><span class="hs-dot"></span>Акция${badge ? `<span class="hs-badge">${escHtml(badge)}</span>` : ""}</p>
+        <h2>${escHtml(item.name)}</h2>
+        ${desc ? `<p class="hs-promo-desc">${escHtml(desc)}</p>` : ""}
+        <div class="hs-price">
+          ${item.oldPrice ? `<span class="hs-old">${moneyFmt(item.oldPrice)}</span>` : ""}
+          <span class="hs-new">${moneyFmt(item.price)}</span>
+          ${item.weight ? `<span class="hs-weight">${escHtml(item.weight)}</span>` : ""}
+        </div>
+        <div class="hs-actions">
+          <button class="hs-btn hs-btn--red" type="button" data-add>В корзину</button>
+          <button class="hs-btn hs-btn--ghost" type="button" data-more>Подробнее</button>
+        </div>
+      </div>
+      <div class="hs-media photo-slot" data-photo-base="images/${escHtml(photoId)}">
+        <span class="hs-fallback"><span class="hs-glyph">${escHtml(PROMO.glyph || "🔥")}</span></span>
+      </div>
+    </article>`;
+}
+
+function updateHeroButtons() {
+  if (!hsTrack) return;
+  hsTrack.querySelectorAll(".hs-slide--promo").forEach(slide => {
+    const qty = cart[slide.dataset.id] || 0;
+    const btn = slide.querySelector("[data-add]");
+    if (!btn) return;
+    btn.textContent = qty > 0 ? `Добавлено · ${qty}` : "В корзину";
+    btn.classList.toggle("in-cart", qty > 0);
+  });
+}
+
+function hsIndex() {
+  return Math.round(hsTrack.scrollLeft / Math.max(1, hsTrack.clientWidth));
+}
+function hsCount() { return hsTrack.querySelectorAll(".hs-slide").length; }
+function hsGo(i) {
+  const n = hsCount();
+  const idx = (i + n) % n;
+  hsTrack.scrollTo({ left: idx * hsTrack.clientWidth, behavior: "smooth" });
+}
+function hsSyncDots() {
+  const cur = hsIndex();
+  hsDots.querySelectorAll("button").forEach((b, i) => b.classList.toggle("active", i === cur));
+}
+function hsRestartAuto() {
+  clearInterval(hsTimer);
+  if (hsCount() < 2) return;
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  hsTimer = setInterval(() => { if (!document.hidden) hsGo(hsIndex() + 1); }, 6500);
+}
+
+function buildHeroSlider() {
+  if (!hsTrack) return;
+  hsTrack.querySelectorAll(".hs-slide--promo").forEach(n => n.remove());
+
+  PROMO.items.slice(0, CONFIG.heroPromoSlides).forEach(item => {
+    hsTrack.insertAdjacentHTML("beforeend", promoSlideHTML(item));
+  });
+  hsTrack.querySelectorAll(".hs-slide--promo").forEach(slide => {
+    const id = slide.dataset.id;
+    slide.querySelector("[data-add]").addEventListener("click", () => addToCart(id));
+    slide.querySelector("[data-more]").addEventListener("click", () => openDishModal(id));
+  });
+  loadPhotoSlots(hsTrack);
+
+  const n = hsCount();
+  hsSection.classList.toggle("single", n < 2);
+  hsDots.innerHTML = "";
+  for (let i = 0; i < n; i++) {
+    const b = document.createElement("button");
+    b.type = "button"; b.setAttribute("aria-label", "Слайд " + (i + 1));
+    b.addEventListener("click", () => { hsGo(i); hsRestartAuto(); });
+    hsDots.appendChild(b);
+  }
+  hsTrack.scrollLeft = 0;
+  hsSyncDots();
+  updateHeroButtons();
+  hsRestartAuto();
+}
+
+if (hsTrack) {
+  let hsRaf = 0;
+  hsTrack.addEventListener("scroll", () => {
+    cancelAnimationFrame(hsRaf);
+    hsRaf = requestAnimationFrame(hsSyncDots);
+  }, { passive: true });
+  document.getElementById("hsPrev").addEventListener("click", () => { hsGo(hsIndex() - 1); hsRestartAuto(); });
+  document.getElementById("hsNext").addEventListener("click", () => { hsGo(hsIndex() + 1); hsRestartAuto(); });
+  ["pointerdown", "touchstart", "focusin", "mouseenter"].forEach(ev =>
+    hsTrack.addEventListener(ev, () => clearInterval(hsTimer), { passive: true }));
+  ["pointerup", "touchend", "focusout", "mouseleave"].forEach(ev =>
+    hsTrack.addEventListener(ev, hsRestartAuto, { passive: true }));
+  window.addEventListener("resize", () => { hsTrack.scrollLeft = hsIndex() * hsTrack.clientWidth; });
+}
+
+/* ==========================================================
    Меню из Google Таблицы
    ========================================================== */
 const SHEET_CACHE_KEY = "tomyam-sheet-csv-v1";
@@ -786,6 +915,7 @@ function applyMenuData(data) {
   buildGrid();
   buildExtrasGrid();
   buildPromoGrid();
+  buildHeroSlider();
   buildCart();
   loadPhotoSlots(document);
 }
