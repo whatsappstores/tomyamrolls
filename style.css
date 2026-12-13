@@ -752,21 +752,24 @@ p{line-height:1.65;margin:0 0 1em;}
   font-family:var(--font-mono);font-size:.95rem;
 }
 
-/* Мобильная шапка: вместо логотипа — иллюстрация «Работаем 24/7» */
-.logo-247{display:none;align-items:center;gap:.6rem;}
-.l247-art{width:48px;height:48px;flex:none;}
-.l247-text{display:flex;flex-direction:column;line-height:1;gap:.18rem;}
-.l247-text small{
-  font-family:var(--font-mono);font-size:.58rem;font-weight:700;
-  letter-spacing:.16em;text-transform:uppercase;color:var(--gray);
+/* Мобильная версия: вместо большого логотипа на главном экране — компактная полоса «Работаем 24/7» */
+.hero-247{display:none;}
+.h247-small{
+  font-family:var(--font-mono);font-size:10.5px;font-weight:700;
+  letter-spacing:.2em;fill:#101010;
 }
-.l247-text b{
-  font-family:var(--font-display);font-size:1.7rem;font-weight:800;
-  color:var(--red);letter-spacing:.02em;
+.h247-big{
+  font-family:var(--font-display);font-size:31px;font-weight:800;
+  letter-spacing:.03em;fill:#C1272D;
 }
-.l247-steam{animation:l247steam 2.6s ease-in-out infinite;}
-@keyframes l247steam{0%,100%{opacity:.35;transform:translateY(1px);}50%{opacity:.95;transform:translateY(-1px);}}
 @media (max-width: 720px){
-  .logo-img,.logo-text{display:none;}
-  .logo-247{display:flex;}
+  .hero-photo-frame{aspect-ratio:auto;max-width:460px;margin:0 auto;}
+  .enso-ring,.hero-red-dot,.hero-photo{display:none;}
+  .hero-247{
+    display:block;position:static;
+    aspect-ratio:360/84;width:100%;
+    border-radius:20px;overflow:hidden;
+    box-shadow:0 8px 22px rgba(16,16,16,.12);
+  }
+  .hero-247 svg{width:100%;height:100%;display:block;}
 }
